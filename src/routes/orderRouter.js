@@ -74,6 +74,32 @@ orderRouter.get(
   })
 );
 
+// Chaos injection. Admin-only toggle that makes half of all order attempts
+// fail with a 500, so alerting and observability can be exercised against a
+// realistic failure without changing any real order logic.
+let enableChaos = false;
+
+orderRouter.put(
+  '/chaos/:state',
+  authRouter.authenticateToken,
+  asyncHandler(async (req, res) => {
+    if (req.user.isRole(Role.Admin)) {
+      enableChaos = req.params.state === 'true';
+    }
+
+    res.json({ chaos: enableChaos });
+  })
+);
+
+// Registered before createOrder so it runs first; Express matches handlers in
+// registration order.
+orderRouter.post('/', (req, res, next) => {
+  if (enableChaos && Math.random() < 0.5) {
+    throw new StatusCodeError('Chaos monkey', 500);
+  }
+  next();
+});
+
 // createOrder
 orderRouter.post(
   '/',
