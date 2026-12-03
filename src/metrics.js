@@ -11,6 +11,11 @@ const ACTIVE_USER_WINDOW_MS = 5 * 60 * 1000;
 // Cumulative counters. These are reported as monotonic sums, so they are never
 // reset while the process is alive.
 const requestsByMethod = {};
+// Responses bucketed by status class ('2xx', '4xx', '5xx'). A rising 5xx rate is
+// the primary signal that requests are failing, regardless of which endpoint
+// or which layer threw, so it catches failures that never reach the order
+// metrics at all.
+const responsesByStatusClass = {};
 const authAttempts = { success: 0, failure: 0 };
 const pizzas = { sold: 0, failures: 0, revenue: 0 };
 
@@ -31,6 +36,9 @@ function requestTracker(req, res, next) {
   res.on('finish', () => {
     endpointLatency.totalMs += Number(process.hrtime.bigint() - start) / 1e6;
     endpointLatency.count++;
+
+    const statusClass = `${Math.floor(res.statusCode / 100)}xx`;
+    responsesByStatusClass[statusClass] = (responsesByStatusClass[statusClass] || 0) + 1;
 
     if (req.user?.id) {
       activeUsers.set(req.user.id, Date.now());
@@ -132,6 +140,10 @@ class OtelMetricBuilder {
 function collectHttpMetrics(builder) {
   Object.entries(requestsByMethod).forEach(([method, count]) => {
     builder.add('requests', count, { unit: '1', attributes: { method } });
+  });
+
+  Object.entries(responsesByStatusClass).forEach(([statusClass, count]) => {
+    builder.add('responses', count, { unit: '1', attributes: { status: statusClass } });
   });
 }
 
