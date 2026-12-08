@@ -106,6 +106,25 @@ orderRouter.post(
   authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
     const orderReq = req.body;
+
+    // Harden against client-controlled pricing. Each item arrives with a
+    // client-supplied `price`, which must be treated as untrusted: look every
+    // item up in the menu by `menuId` and overwrite the price with the
+    // authoritative menu value, rejecting items that are not on the menu. This
+    // closes the "free pizza" (price:0) and negative-price order exploits.
+    const requestedItems = Array.isArray(orderReq.items) ? orderReq.items : [];
+    if (requestedItems.length === 0) {
+      throw new StatusCodeError('order must contain at least one item', 400);
+    }
+    const menuById = new Map((await DB.getMenu()).map((m) => [m.id, m]));
+    for (const item of requestedItems) {
+      const menuItem = menuById.get(item.menuId);
+      if (!menuItem) {
+        throw new StatusCodeError(`invalid menu item: ${JSON.stringify(item.menuId)}`, 400);
+      }
+      item.price = menuItem.price;
+    }
+
     const order = await DB.addDinerOrder(req.user, orderReq);
 
     const factoryReq = { diner: { id: req.user.id, name: req.user.name, email: req.user.email }, order };

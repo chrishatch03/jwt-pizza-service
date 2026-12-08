@@ -52,7 +52,13 @@ app.use('*', (req, res) => {
 // Default error handler for all exceptions and errors.
 app.use((err, req, res, next) => {
   logger.unhandledExceptionLogger(err);
-  res.status(err.statusCode ?? 500).json({ message: err.message, stack: err.stack });
+  const statusCode = err.statusCode ?? 500;
+  // Never leak internal details to the client. Intentional client errors (4xx)
+  // keep their message because the API and tests rely on them; unexpected 5xx
+  // return a generic message, and the stack trace is only recorded server-side
+  // (see logger above). This closes the stack-trace / raw DB-error disclosure.
+  const message = statusCode < 500 ? err.message : 'internal server error';
+  res.status(statusCode).json({ message });
   next();
 });
 
