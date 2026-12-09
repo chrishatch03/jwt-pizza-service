@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcrypt');
 const config = require('../config.js');
@@ -79,8 +80,8 @@ class DB {
   async getUsers(page = 0, limit = 10, nameFilter = '*') {
     const connection = await this.getConnection();
     try {
-      page = Number(page) || 0;
-      limit = Number(limit) || 10;
+      page = Math.max(0, Math.trunc(Number(page) || 0));
+      limit = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 10)));
       const offset = page * limit;
       nameFilter = (nameFilter || '*').replace(/\*/g, '%');
 
@@ -123,20 +124,27 @@ class DB {
   async updateUser(userId, name, email, password) {
     const connection = await this.getConnection();
     try {
-      const params = [];
+      // Parameterized UPDATE with a fixed column whitelist. Every value and
+      // the id are bound, so user-supplied name/email/password can never break
+      // out into SQL. Closes the account-takeover injection.
+      const fields = [];
+      const values = [];
       if (password) {
         const hashedPassword = await bcrypt.hash(password, 10);
-        params.push(`password='${hashedPassword}'`);
+        fields.push('password=?');
+        values.push(hashedPassword);
       }
       if (email) {
-        params.push(`email='${email}'`);
+        fields.push('email=?');
+        values.push(email);
       }
       if (name) {
-        params.push(`name='${name}'`);
+        fields.push('name=?');
+        values.push(name);
       }
-      if (params.length > 0) {
-        const query = `UPDATE user SET ${params.join(', ')} WHERE id=${userId}`;
-        await this.query(connection, query);
+      if (fields.length > 0) {
+        const query = `UPDATE user SET ${fields.join(', ')} WHERE id=?`;
+        await this.query(connection, query, [...values, Number(userId)]);
       }
       return this.getUser(email, password);
     } finally {
@@ -251,8 +259,12 @@ class DB {
   async getFranchises(authUser, page = 0, limit = 10, nameFilter = '*') {
     const connection = await this.getConnection();
 
+    // Coerce pagination to bounded integers so values interpolated into
+    // LIMIT/OFFSET can never carry SQL (e.g. ?limit=abc).
+    page = Math.max(0, Math.trunc(Number(page) || 0));
+    limit = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 10)));
     const offset = page * limit;
-    nameFilter = nameFilter.replace(/\*/g, '%');
+    nameFilter = (nameFilter || '*').replace(/\*/g, '%');
 
     try {
       let franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE name LIKE ? LIMIT ${limit + 1} OFFSET ${offset}`, [nameFilter]);
@@ -391,7 +403,11 @@ class DB {
         }
 
         if (!dbExists) {
-          const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: 'admin', roles: [{ role: Role.Admin }] };
+          // Never seed a well-known default password. Use an operator-provided
+          // value if set, otherwise a random one, so a fresh deployment is
+          // never left with admin/admin.
+          const adminPassword = config.db.defaultAdminPassword || crypto.randomUUID();
+          const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: adminPassword, roles: [{ role: Role.Admin }] };
           this.addUser(defaultAdmin);
         }
       } finally {

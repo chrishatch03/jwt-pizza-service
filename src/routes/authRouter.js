@@ -39,7 +39,7 @@ async function setAuthUser(req, res, next) {
     try {
       if (await DB.isLoggedIn(token)) {
         // Check the database to make sure the token is valid.
-        req.user = jwt.verify(token, config.jwtSecret);
+        req.user = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
         req.user.isRole = (role) => !!req.user.roles.find((r) => r.role === role);
       }
     } catch {
@@ -71,12 +71,45 @@ authRouter.post(
   })
 );
 
+// In-memory throttle: after MAX_FAILED wrong passwords for an email+IP within
+// WINDOW_MS, further attempts get 429. Slows online password guessing.
+// (Per-instance; resets on restart.)
+const MAX_FAILED = 10;
+const WINDOW_MS = 15 * 60 * 1000;
+const loginFailures = new Map();
+
+function failureKey(req, email) {
+  return `${req.ip || 'ip'}|${(email || '').toLowerCase()}`;
+}
+function tooManyFailures(key) {
+  const rec = loginFailures.get(key);
+  return !!rec && Date.now() < rec.resetAt && rec.count >= MAX_FAILED;
+}
+function recordFailure(key) {
+  const now = Date.now();
+  let rec = loginFailures.get(key);
+  if (!rec || now >= rec.resetAt) rec = { count: 0, resetAt: now + WINDOW_MS };
+  rec.count += 1;
+  loginFailures.set(key, rec);
+}
+
 // login
 authRouter.put(
   '/',
   asyncHandler(async (req, res) => {
     const { email, password } = req.body;
-    const user = await DB.getUser(email, password);
+    const key = failureKey(req, email);
+    if (tooManyFailures(key)) {
+      return res.status(429).json({ message: 'too many failed login attempts; try again later' });
+    }
+    let user;
+    try {
+      user = await DB.getUser(email, password);
+    } catch (err) {
+      recordFailure(key);
+      throw err;
+    }
+    loginFailures.delete(key);
     const auth = await setAuth(user);
     res.json({ user: user, token: auth });
   })
@@ -93,7 +126,8 @@ authRouter.delete(
 );
 
 async function setAuth(user) {
-  const token = jwt.sign(user, config.jwtSecret);
+  // Expire tokens so a leaked/stolen token is not valid indefinitely.
+  const token = jwt.sign(user, config.jwtSecret, { expiresIn: '1h' });
   await DB.loginUser(user.id, token);
   return token;
 }
